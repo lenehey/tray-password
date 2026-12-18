@@ -13,6 +13,21 @@ A small, portable Windows system tray application for generating random password
 - Preferences persist between launches; generated passwords are not saved to disk.
 - No application network calls, telemetry, update checker, scripting, or external packages.
 
+## Password-history branch
+
+The [feature/password-history](https://github.com/lenehey/tray-password/tree/feature/password-history) branch provides an optional **Keep history** checkbox and a password drop-down. It retains up to six generated passwords (current plus five previous), encrypted with Windows DPAPI in the current user's Registry. Selecting a previous password copies it without replacing the current display. Changing generation options clears the display until **Generate new** is clicked. History is off by default; disabling it deletes the stored history value. The original behavior and source remain on main.
+
+To build the experimental version from an existing clone:
+
+```powershell
+git fetch origin
+git switch --track origin/feature/password-history
+.\build.ps1
+.\run-tests.ps1
+```
+
+The feature branch has not yet been verified by a Windows build or interactive test. See its README for security limitations.
+
 ## Build
 
 Requires Windows with the .NET Framework 4.x and its C# compiler. No NuGet restore or additional SDK is needed.

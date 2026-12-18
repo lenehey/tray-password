@@ -31,7 +31,13 @@ Run `TrayPassword.exe`. Find its icon in the system tray or the overflow menu. L
 
 Changing any generation option clears the current password until you click **Generate new**. Opening the window still generates a fresh password.
 
+## Optional password history
+
+This feature is available on the `feature/password-history` branch; the original version remains on [main](https://github.com/lenehey/tray-password/tree/main).
+
 Enable **Keep history** to retain the latest six generated passwords (the current password and five predecessors). Select a previous password from the drop-down to copy it without replacing the current display. Unchecking **Keep history** clears the retained list and deletes its registry value. History is encrypted using Windows DPAPI (current-user scope) and stored as a binary value under HKCU\Software\TrayPassword\Profiles, in a subkey derived from the settings path. It survives application restarts, but is not protected from malicious software running under your Windows account. Registry deletion is not guaranteed forensic erasure.
+
+## Generation options and preferences
 
 Symbols must be visible ASCII punctuation, such as `!@#$%`, without spaces, letters, or digits. Duplicate symbols count once. The Letters category guarantees a letter, rather than both uppercase and lowercase letters.
 
@@ -69,7 +75,7 @@ The current display and drop-down are cleared or refreshed when the window is hi
 
 The test suite generates 16,800 passwords across every nonempty category combination, both capital-prefix settings, and lengths 4, 8, 20, and 128. It checks length, permitted characters, required categories, prefix behavior, validation errors, settings persistence, compatibility with older settings, and rejection of XML external entities.
 
-The verified build passed 726,012 checks. The application was also manually accepted by its original user; these automated tests do not cover interactive tray or clipboard behavior.
+The original main-branch build passed 726,012 checks and was manually accepted by its original user. This branch adds history retention, encrypted Registry round-trip, deletion, and preference compatibility tests. The enhanced version has not yet been built or tested on Windows. Automated tests do not cover interactive tray or clipboard behavior.
 
 ## Files
 

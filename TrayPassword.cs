@@ -9,6 +9,7 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Xml;
 using System.Xml.Serialization;
+using Microsoft.Win32;
 
 namespace TrayPassword
 {
@@ -19,6 +20,7 @@ namespace TrayPassword
         public bool Numbers = true;
         public bool Symbols = true;
         public bool FirstUpper = false;
+        public bool KeepHistory = false;
         public string SymbolList = "!@#$%^&*()-_=+[]{};:,.?";
 
         public static Preferences Load(string path)
@@ -178,6 +180,69 @@ namespace TrayPassword
         }
     }
 
+    // The registry contains only a DPAPI-protected, bounded list, newest first.
+    internal sealed class PasswordHistory
+    {
+        readonly string registryPath;
+        const string ValueName = "PasswordHistory";
+        public readonly List<string> Entries = new List<string>();
+        public PasswordHistory(string settingsPath)
+        {
+            using (var hash = SHA256.Create())
+                registryPath = @"Software\TrayPassword\Profiles\" + BitConverter.ToString(
+                    hash.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(settingsPath).ToUpperInvariant()))).Replace("-", "");
+        }
+        public void Add(string value)
+        {
+            Entries.Insert(0, value);
+            if (Entries.Count > 6) Entries.RemoveAt(6);
+        }
+        public void Load()
+        {
+            Entries.Clear();
+            using (var key = Registry.CurrentUser.OpenSubKey(registryPath))
+            {
+                if (key == null) return;
+                object stored = key.GetValue(ValueName);
+                if (stored == null) return;
+                var encrypted = stored as byte[];
+                if (encrypted == null || encrypted.Length > 16384) throw new InvalidDataException();
+                byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+                try
+                {
+                    var values = Encoding.UTF8.GetString(plain).Split('\n');
+                    if (values.Length > 6) throw new InvalidDataException();
+                    foreach (string value in values)
+                    {
+                        if (value.Length < 4 || value.Length > 128) throw new InvalidDataException();
+                        foreach (char c in value)
+                            if (c < 33 || c > 126) throw new InvalidDataException();
+                    }
+                    Entries.AddRange(values);
+                }
+                finally { Array.Clear(plain, 0, plain.Length); }
+            }
+        }
+        public void Save()
+        {
+            if (Entries.Count == 0) { Clear(); return; }
+            byte[] plain = Encoding.UTF8.GetBytes(string.Join("\n", Entries.ToArray()));
+            try
+            {
+                byte[] encrypted = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
+                using (var key = Registry.CurrentUser.CreateSubKey(registryPath))
+                    key.SetValue(ValueName, encrypted, RegistryValueKind.Binary);
+            }
+            finally { Array.Clear(plain, 0, plain.Length); }
+        }
+        public void Clear()
+        {
+            Entries.Clear();
+            using (var key = Registry.CurrentUser.OpenSubKey(registryPath, true))
+                if (key != null) key.DeleteValue(ValueName, false);
+        }
+    }
+
     internal sealed class PasswordWindow : Form
     {
         readonly string settingsPath;
@@ -185,8 +250,13 @@ namespace TrayPassword
         readonly NotifyIcon tray;
         readonly ComboBox length = new ComboBox();
         readonly CheckBox letters = new CheckBox(), numbers = new CheckBox(), symbols = new CheckBox();
-        readonly CheckBox firstUpper = new CheckBox();
+        readonly CheckBox firstUpper = new CheckBox(), keepHistory = new CheckBox();
         readonly TextBox symbolList = new TextBox(), password = new TextBox();
+        readonly ComboBox history = new ComboBox();
+        readonly PasswordHistory retained;
+        string currentPassword = "";
+        string historyError;
+        bool updatingHistory;
         readonly Button copy = new Button();
         readonly Label status = new Label();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
@@ -198,7 +268,7 @@ namespace TrayPassword
 
         public PasswordWindow(string path, EventWaitHandle signal)
         {
-            settingsPath = path; wake = signal;
+            settingsPath = path; wake = signal; retained = new PasswordHistory(path);
             Text = "Tray Password";
             Font = new Font("Segoe UI", 10F);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -226,12 +296,28 @@ namespace TrayPassword
             symbolList.SetBounds(106, 76, 242, 26); symbolList.MaxLength = 256;
             symbolList.AccessibleName = "Allowed symbols";
             Controls.AddRange(new Control[] { letters, numbers, symbols, symbolList });
-            firstUpper.Text = "First character A-Z"; firstUpper.SetBounds(12, 108, 336, 26);
-            Controls.Add(firstUpper);
+            firstUpper.Text = "First character A-Z"; firstUpper.SetBounds(12, 108, 186, 26);
+            keepHistory.Text = "Keep history"; keepHistory.SetBounds(198, 108, 150, 26);
+            Controls.AddRange(new Control[] { firstUpper, keepHistory });
             password.SetBounds(12, 142, 336, 30);
             password.Font = new Font("Consolas", 12F); password.ReadOnly = true;
             password.BackColor = Color.White; password.AccessibleName = "Generated password";
             Controls.Add(password);
+            history.SetBounds(12, 142, 336, 30);
+            history.Font = password.Font;
+            history.DropDownStyle = ComboBoxStyle.DropDownList;
+            history.AccessibleName = "Generated password and previous passwords";
+            history.Visible = false;
+            // The first entry is the current password (or blank); historical selection
+            // is committed only by the user, not by programmatic list updates.
+            history.SelectionChangeCommitted += delegate
+            {
+                if (updatingHistory || history.SelectedIndex <= 0) return;
+                string selected = (string)history.SelectedItem;
+                RefreshHistory();
+                CopyPassword(selected);
+            };
+            Controls.Add(history);
             var generate = new Button { Text = "Generate new", Location = new Point(12, 180), Size = new Size(162, 28) };
             copy.Text = "Copy password"; copy.SetBounds(186, 180, 162, 28);
             Controls.AddRange(new Control[] { generate, copy });
@@ -244,23 +330,19 @@ namespace TrayPassword
             catch (Exception) { p = new Preferences(); saveError = "Could not read saved settings. Defaults loaded; changes will replace them."; }
             length.SelectedItem = p.Length;
             letters.Checked = p.Letters; numbers.Checked = p.Numbers; symbols.Checked = p.Symbols;
-            firstUpper.Checked = p.FirstUpper;
+            firstUpper.Checked = p.FirstUpper; keepHistory.Checked = p.KeepHistory;
+            try { if (p.KeepHistory) retained.Load(); else retained.Clear(); }
+            catch (Exception) { historyError = "Password history could not be read or cleared."; }
+            RefreshHistory();
             symbolList.Text = p.SymbolList; symbolList.Enabled = symbols.Checked;
             length.SelectedIndexChanged += Changed;
             letters.CheckedChanged += Changed; numbers.CheckedChanged += Changed; symbols.CheckedChanged += Changed;
             firstUpper.CheckedChanged += Changed;
+            keepHistory.CheckedChanged += HistoryChanged;
             symbolList.TextChanged += Changed;
             generate.Click += delegate { Generate(); };
-            copy.Click += delegate
-            {
-                try
-                {
-                    clipboardSequence = PrivateClipboard.Copy(Handle, password.Text);
-                    clearAt = DateTime.UtcNow.AddSeconds(30);
-                    Status("Copied. Clipboard clears in 30 seconds.", false);
-                }
-                catch (Exception ex) { Status(ex.Message, true); }
-            };
+            copy.Click += delegate { if (currentPassword.Length != 0) CopyPassword(currentPassword); };
+            copy.Enabled = false;
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open / generate password", null, delegate { Open(); });
             menu.Items.Add("Exit", null, delegate { Quit(); });
@@ -269,9 +351,9 @@ namespace TrayPassword
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (e.CloseReason == CloseReason.UserClosing && !quitting)
-                { e.Cancel = true; Hide(); password.Clear(); copy.Enabled = false; }
+                { e.Cancel = true; Hide(); ClearDisplay(); }
             };
-            Resize += delegate { if (WindowState == FormWindowState.Minimized) { Hide(); password.Clear(); copy.Enabled = false; } };
+            Resize += delegate { if (WindowState == FormWindowState.Minimized) { Hide(); ClearDisplay(); } };
             timer.Interval = 250;
             timer.Tick += delegate
             {
@@ -279,7 +361,7 @@ namespace TrayPassword
                 if (clipboardSequence != 0 && DateTime.UtcNow >= clearAt)
                 {
                     if (PrivateClipboard.ClearIfUnchanged(Handle, clipboardSequence))
-                    { clipboardSequence = 0; if (Visible) Status(saveError ?? "", saveError != null); }
+                    { clipboardSequence = 0; if (Visible) ShowErrors(); }
                 }
             };
             timer.Start(); ready = true;
@@ -301,7 +383,7 @@ namespace TrayPassword
         {
             return new Preferences { Length = (int)length.SelectedItem, Letters = letters.Checked,
                 Numbers = numbers.Checked, Symbols = symbols.Checked, SymbolList = symbolList.Text,
-                FirstUpper = firstUpper.Checked };
+                FirstUpper = firstUpper.Checked, KeepHistory = keepHistory.Checked };
         }
         void Status(string text, bool error)
         {
@@ -317,23 +399,84 @@ namespace TrayPassword
             symbolList.Enabled = symbols.Checked;
             try { Current().Save(settingsPath); saveError = null; }
             catch (Exception) { saveError = "Settings could not be saved. Check folder access and available disk space."; }
-            Generate();
+            ClearDisplay();
+            ShowErrors();
+        }
+        void HistoryChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            if (!keepHistory.Checked)
+            {
+                try { retained.Clear(); historyError = null; }
+                catch (Exception) { historyError = "Could not delete stored password history."; }
+            }
+            Changed(sender, e);
+        }
+        void ShowErrors()
+        {
+            string error = saveError ?? historyError;
+            Status(error ?? "", error != null);
+        }
+        void CopyPassword(string value)
+        {
+            try
+            {
+                clipboardSequence = PrivateClipboard.Copy(Handle, value);
+                clearAt = DateTime.UtcNow.AddSeconds(30);
+                Status("Copied. Clipboard clears in 30 seconds." +
+                    (historyError == null ? "" : " " + historyError), historyError != null);
+            }
+            catch (Exception ex) { Status(ex.Message, true); }
+        }
+        void ClearDisplay()
+        {
+            currentPassword = "";
+            password.Clear(); copy.Enabled = false;
+            RefreshHistory();
+        }
+        void RefreshHistory()
+        {
+            updatingHistory = true;
+            try
+            {
+                history.Items.Clear();
+                history.Visible = keepHistory.Checked;
+                password.Visible = !keepHistory.Checked;
+                if (keepHistory.Checked)
+                {
+                    history.Items.Add(currentPassword);
+                    // When blank, the latest saved password is historical too.
+                    int start = currentPassword.Length == 0 ? 0 : 1;
+                    for (int i = start; i < retained.Entries.Count && i < start + 5; i++)
+                        history.Items.Add(retained.Entries[i]);
+                    history.SelectedIndex = 0;
+                }
+            }
+            finally { updatingHistory = false; }
         }
         void Generate()
         {
             try
             {
-                password.Text = Passwords.Generate(Current()); copy.Enabled = true;
-                Status(saveError ?? "", saveError != null);
+                currentPassword = Passwords.Generate(Current());
+                password.Text = currentPassword; copy.Enabled = true;
+                if (keepHistory.Checked)
+                {
+                    retained.Add(currentPassword);
+                    try { retained.Save(); historyError = null; }
+                    catch (Exception) { historyError = "Could not save encrypted password history."; }
+                }
+                RefreshHistory();
+                ShowErrors();
             }
-            catch (Exception ex) { password.Clear(); copy.Enabled = false; Status(ex.Message, true); }
+            catch (Exception ex) { ClearDisplay(); Status(ex.Message, true); }
         }
         public void Open()
         { WindowState = FormWindowState.Normal; Show(); Generate(); Activate(); }
         void Quit() { quitting = true; Application.Exit(); }
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData == Keys.Escape) { Hide(); password.Clear(); copy.Enabled = false; return true; }
+            if (keyData == Keys.Escape) { Hide(); ClearDisplay(); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
     }

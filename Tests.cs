@@ -43,22 +43,40 @@ class Tests
         Invalid(new Preferences { Length = 3 });
         Invalid(new Preferences { Length = 129 });
         string path = Path.Combine(Path.GetFullPath(args[0]), "roundtrip.xml");
-        var saved = new Preferences { Length = 37, Letters = false, Numbers = true, Symbols = true, SymbolList = "<&>\"'", FirstUpper = true };
+        var saved = new Preferences { Length = 37, Letters = false, Numbers = true, Symbols = true, SymbolList = "<&>\"'", FirstUpper = true, KeepHistory = true };
         saved.Save(path);
         var loaded = Preferences.Load(path);
-        Check(loaded.Length == 37 && !loaded.Letters && loaded.Numbers && loaded.Symbols && loaded.FirstUpper && loaded.SymbolList == saved.SymbolList,
+        Check(loaded.Length == 37 && !loaded.Letters && loaded.Numbers && loaded.Symbols && loaded.FirstUpper && loaded.KeepHistory && loaded.SymbolList == saved.SymbolList,
             "Settings did not survive reload");
         saved.Length = 42; saved.Save(path);
         Check(Preferences.Load(path).Length == 42, "Atomic settings replacement failed");
         Check(Preferences.Load(path + ".absent").Length == 20, "Missing settings defaults failed");
         File.WriteAllText(path, "<Preferences><Length>24</Length><Letters>false</Letters><Numbers>true</Numbers><Symbols>false</Symbols><SymbolList>!</SymbolList></Preferences>");
         var legacy = Preferences.Load(path);
-        Check(legacy.Length == 24 && !legacy.FirstUpper && !legacy.Letters && legacy.Numbers && !legacy.Symbols,
+        Check(legacy.Length == 24 && !legacy.FirstUpper && !legacy.KeepHistory && !legacy.Letters && legacy.Numbers && !legacy.Symbols,
             "Existing settings compatibility failed");
         File.WriteAllText(path, "<!DOCTYPE x [<!ENTITY e SYSTEM 'file:///C:/sensitive'>]><Preferences>&e;</Preferences>");
         bool rejected = false;
         try { Preferences.Load(path); } catch { rejected = true; }
         Check(rejected, "XML external entities were accepted");
+        // Use an isolated settings identity; never touch the user's real history.
+        string historyPath = Path.Combine(Path.GetFullPath(args[0]), Guid.NewGuid().ToString("N"));
+        var type = typeof(Preferences).Assembly.GetType("TrayPassword.PasswordHistory", true);
+        var history = Activator.CreateInstance(type, new object[] { historyPath });
+        var entries = (System.Collections.Generic.List<string>)type.GetField("Entries").GetValue(history);
+        try
+        {
+            for (int i = 0; i < 8; i++) type.GetMethod("Add").Invoke(history, new object[] { "test" + i });
+            Check(entries.Count == 6 && entries[0] == "test7" && entries[5] == "test2", "History order or limit failed");
+            type.GetMethod("Save").Invoke(history, null);
+            entries.Clear();
+            type.GetMethod("Load").Invoke(history, null);
+            Check(entries.Count == 6 && entries[0] == "test7" && entries[5] == "test2", "Encrypted history roundtrip failed");
+            type.GetMethod("Clear").Invoke(history, null);
+            type.GetMethod("Load").Invoke(history, null);
+            Check(entries.Count == 0, "History deletion failed");
+        }
+        finally { type.GetMethod("Clear").Invoke(history, null); }
         Console.WriteLine("PASS: 16,800 passwords across every category combination, capital-prefix setting and lengths 4/8/20/128; " + checks + " checks. Settings reload/replacement, legacy compatibility and invalid input checks passed.");
     }
 }

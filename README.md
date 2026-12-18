@@ -10,7 +10,7 @@ A small, portable Windows system tray application for generating random password
 - Every password includes at least one character from each selected category.
 - Optional capital first character (A–Z), included in the chosen total length.
 - Copy to the clipboard or generate another password.
-- Preferences persist between launches; generated passwords are not saved to disk.
+- Preferences persist between launches; optional password history is off by default.
 - No application network calls, telemetry, update checker, scripting, or external packages.
 
 ## Build
@@ -28,6 +28,10 @@ This creates `TrayPassword.exe` beside the source. The included `TrayPassword.ic
 ## Use
 
 Run `TrayPassword.exe`. Find its icon in the system tray or the overflow menu. Left-click to open the window and generate a fresh password; right-click for **Open** and **Exit**. Closing, minimizing, or pressing Escape hides the window. Launching again opens the existing instance.
+
+Changing any generation option clears the current password until you click **Generate new**. Opening the window still generates a fresh password.
+
+Enable **Keep history** to retain the latest six generated passwords (the current password and five predecessors). Select a previous password from the drop-down to copy it without replacing the current display. Unchecking **Keep history** clears the retained list and deletes its registry value. History is encrypted using Windows DPAPI (current-user scope) and stored as a binary value under HKCU\Software\TrayPassword\Profiles, in a subkey derived from the settings path. It survives application restarts, but is not protected from malicious software running under your Windows account. Registry deletion is not guaranteed forensic erasure.
 
 Symbols must be visible ASCII punctuation, such as `!@#$%`, without spaces, letters, or digits. Duplicate symbols count once. The Letters category guarantees a letter, rather than both uppercase and lowercase letters.
 
@@ -54,7 +58,7 @@ Copied passwords are cleared after 30 seconds if the clipboard has not changed. 
 
 Randomness comes from .NET's Windows cryptographic provider. Provider failures stop generation. Rejection sampling avoids character-selection bias and produces a uniform distribution over passwords satisfying the selected rules.
 
-Displayed passwords are discarded when the window is hidden. Managed strings cannot be guaranteed to be wiped immediately from process memory. This project has not undergone an independent security audit.
+The current display and drop-down are cleared or refreshed when the window is hidden; retained passwords remain available when history is enabled. Managed strings cannot be guaranteed to be wiped immediately from process memory. This project has not undergone an independent security audit.
 
 ## Tests
 

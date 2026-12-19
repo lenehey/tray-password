@@ -60,7 +60,7 @@ For a visible launch or isolated settings:
 
 ## Clipboard and randomness
 
-Copied passwords are cleared after 30 seconds if the clipboard has not changed. The app requests exclusion from Windows clipboard history and cloud synchronization. Those requests cannot prevent other software from reading or retaining clipboard contents.
+Copied passwords are cleared after 30 seconds if the entire clipboard text still exactly matches the last password copied by the app. New copies restart the countdown. If another application temporarily holds the clipboard open, cleanup retries. Different text is preserved. The app requests exclusion from Windows clipboard history and cloud synchronization. Those requests cannot prevent other software from reading or retaining clipboard contents.
 
 Randomness comes from .NET's Windows cryptographic provider. Provider failures stop generation. Rejection sampling avoids character-selection bias and produces a uniform distribution over passwords satisfying the selected rules.
 
@@ -75,7 +75,7 @@ The current display and drop-down are cleared or refreshed when the window is hi
 
 The test suite generates 16,800 passwords across every nonempty category combination, both capital-prefix settings, and lengths 4, 8, 20, and 128. It checks length, permitted characters, required categories, prefix behavior, validation errors, settings persistence, compatibility with older settings, and rejection of XML external entities.
 
-The original main-branch build passed 726,012 checks and was manually accepted by its original user. This branch adds history retention, encrypted Registry round-trip, deletion, and preference compatibility tests. The enhanced version has not yet been built or tested on Windows. Automated tests do not cover interactive tray or clipboard behavior.
+This updated build passed 726,015 generator, settings, and history regression checks on Windows. Run `run-clipboard-tests.ps1` for a separate, approximately 31-second integration test of clipboard cleanup on an isolated Windows window station; it does not touch your normal clipboard. These tests do not automate the live app window or tray.
 
 ## Files
 
@@ -86,5 +86,7 @@ The original main-branch build passed 726,012 checks and was manually accepted b
 | `build.ps1` | Compile the Windows application |
 | `Tests.cs` | Generator and preferences tests |
 | `run-tests.ps1` | Compile and run the tests |
+| `ClipboardTests.cs` | Isolated clipboard integration checks |
+| `run-clipboard-tests.ps1` | Compile and run the clipboard checks |
 
 Compiled executables and local settings are excluded from this source repository.

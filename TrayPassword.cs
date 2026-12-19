@@ -127,7 +127,9 @@ namespace TrayPassword
         [DllImport("user32.dll")] static extern bool EmptyClipboard();
         [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetClipboardData(uint format, IntPtr data);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
-        [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+        [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+        [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr memory);
         [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
         [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
         [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
@@ -151,7 +153,7 @@ namespace TrayPassword
             finally { if (memory != IntPtr.Zero) GlobalFree(memory); }
         }
 
-        public static uint Copy(IntPtr owner, string text)
+        public static void Copy(IntPtr owner, string text)
         {
             if (!OpenClipboard(owner)) throw new InvalidOperationException("Clipboard is busy. Please try Copy again.");
             byte[] bytes = Encoding.Unicode.GetBytes(text + "\0");
@@ -164,18 +166,40 @@ namespace TrayPassword
                     Put(RegisterClipboardFormat("CanUploadToCloudClipboard"), new byte[4]);
                     Put(RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing"), new byte[4]);
                     Put(13, bytes); // CF_UNICODETEXT
-                    return GetClipboardSequenceNumber();
                 }
                 catch { EmptyClipboard(); throw; }
             }
             finally { Array.Clear(bytes, 0, bytes.Length); CloseClipboard(); }
         }
 
-        public static bool ClearIfUnchanged(IntPtr owner, uint sequence)
+        public static bool ClearIfUnchanged(IntPtr owner, string expected)
         {
-            if (sequence == 0 || GetClipboardSequenceNumber() != sequence) return true;
+            if (string.IsNullOrEmpty(expected)) return true;
             if (!OpenClipboard(owner)) return false;
-            try { return GetClipboardSequenceNumber() != sequence || EmptyClipboard(); }
+            try
+            {
+                if (!IsClipboardFormatAvailable(13)) return true;
+                IntPtr memory = GetClipboardData(13);
+                if (memory == IntPtr.Zero) return false;
+                ulong requiredBytes = ((ulong)expected.Length + 1) * 2;
+                if (GlobalSize(memory).ToUInt64() < requiredBytes) return true;
+                IntPtr data = GlobalLock(memory);
+                if (data == IntPtr.Zero) return false;
+                bool matches = true;
+                try
+                {
+                    // Compare only the bounded expected text, including its terminator.
+                    // A prefix or substring match must never clear unrelated text.
+                    for (int i = 0; i < expected.Length; i++)
+                        if ((ushort)Marshal.ReadInt16(data, i * 2) != expected[i])
+                        { matches = false; break; }
+                    if (matches && Marshal.ReadInt16(data, expected.Length * 2) != 0)
+                        matches = false;
+                }
+                finally { GlobalUnlock(memory); }
+                // Keep the clipboard locked between comparison and deletion.
+                return !matches || EmptyClipboard();
+            }
             finally { CloseClipboard(); }
         }
     }
@@ -263,8 +287,8 @@ namespace TrayPassword
         bool ready, quitting, cleanedUp;
         Icon customIcon;
         string saveError;
-        uint clipboardSequence;
-        DateTime clearAt;
+        string clipboardPassword;
+        readonly System.Diagnostics.Stopwatch clipboardAge = new System.Diagnostics.Stopwatch();
 
         public PasswordWindow(string path, EventWaitHandle signal)
         {
@@ -358,10 +382,10 @@ namespace TrayPassword
             timer.Tick += delegate
             {
                 if (wake.WaitOne(0)) Open();
-                if (clipboardSequence != 0 && DateTime.UtcNow >= clearAt)
+                if (clipboardPassword != null && clipboardAge.Elapsed >= TimeSpan.FromSeconds(30))
                 {
-                    if (PrivateClipboard.ClearIfUnchanged(Handle, clipboardSequence))
-                    { clipboardSequence = 0; if (Visible) ShowErrors(); }
+                    if (PrivateClipboard.ClearIfUnchanged(Handle, clipboardPassword))
+                    { clipboardPassword = null; clipboardAge.Reset(); if (Visible) ShowErrors(); }
                 }
             };
             timer.Start(); ready = true;
@@ -373,7 +397,7 @@ namespace TrayPassword
             {
                 cleanedUp = true;
                 timer.Stop();
-                if (IsHandleCreated) PrivateClipboard.ClearIfUnchanged(Handle, clipboardSequence);
+                if (IsHandleCreated) PrivateClipboard.ClearIfUnchanged(Handle, clipboardPassword);
                 tray.Visible = false; tray.Dispose(); timer.Dispose();
                 if (customIcon != null) customIcon.Dispose();
             }
@@ -421,8 +445,9 @@ namespace TrayPassword
         {
             try
             {
-                clipboardSequence = PrivateClipboard.Copy(Handle, value);
-                clearAt = DateTime.UtcNow.AddSeconds(30);
+                PrivateClipboard.Copy(Handle, value);
+                clipboardPassword = value;
+                clipboardAge.Restart();
                 Status("Copied. Clipboard clears in 30 seconds." +
                     (historyError == null ? "" : " " + historyError), historyError != null);
             }
